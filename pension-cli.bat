@@ -24,7 +24,7 @@ echo.
 
 REM 编译
 echo [2/2] 编译中...
-cargo build --bin pension-cli --features pension-cli --release
+cargo build --release
 
 if %ERRORLEVEL% EQU 0 (
     echo.
@@ -32,13 +32,13 @@ if %ERRORLEVEL% EQU 0 (
     echo   编译成功!
     echo ========================================
     echo.
-    echo 可执行文件: target\release\pension-cli.exe
+    echo 可执行文件: target\release\social-insurance.exe
     echo.
     echo 运行方式:
-    echo   .\target\release\pension-cli.exe
+    echo   .\target\release\social-insurance.exe
     echo.
-    echo 或指定当地平均工资:
-    echo   .\target\release\pension-cli.exe --local-avg-wage 10000
+    echo 或直接:
+    echo   cargo run --release
     echo.
 ) else (
     echo.

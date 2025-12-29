@@ -10,8 +10,6 @@ default = []
 dev = []
 test_env = []
 prod = []
-# 养老金 CLI 工具
-pension-cli = []
 
 [dependencies]
 aes-gcm = "=0.10.3"
@@ -77,7 +75,3 @@ uuid = { version = "=1.19.0", features = ["v4", "v7"] }
 validator = "=0.20.0"
 validator_derive = "=0.20.0"
 walkdir = "=2.5.0"
-
-[[bin]]
-name = "social-insurance"
-path = "src/pension_cli/main.rs"
