@@ -192,6 +192,12 @@ fn print_welcome() {
     println!("         养老金交互式计算器 v1.0");
     println!("═══════════════════════════════════════════");
     println!();
+    println!("【用户基本信息】");
+    println!("  当前年度: 2025");
+    println!("  身份证号: 37010119760201001X");
+    println!("  参保地区编号: 3751");
+    println!("  职工经办机构编号: 37019L01");
+    println!();
 }
 
 fn print_question(question: &str) {
@@ -248,6 +254,59 @@ fn print_result(result: &PensionResult) {
     println!();
 }
 
+/// 打印政策建模分析结果
+fn print_policy_modeling(result: &PolicyModelingResult) {
+    println!("───────────────────────────────────────────────");
+    println!("              政策建模分析");
+    println!("───────────────────────────────────────────────");
+    println!();
+
+    println!("【政策名称】");
+    println!("  {}", result.policy_name);
+    println!();
+
+    println!("【养老金计算模型】");
+    println!("  基础养老金公式:");
+    println!("    {}", result.pension_model.basic_pension_formula);
+    println!("  个人账户养老金公式:");
+    println!(
+        "    {}",
+        result.pension_model.personal_account_pension_formula
+    );
+    println!();
+
+    println!("【影响因素分析】");
+    println!("  ┌─ 人为可控因素:");
+    for (param, info) in &result.factors.controllable {
+        println!("  │   {}", param);
+        println!("  │     含义: {}", info.description);
+        if let Some(range) = &info.range {
+            println!("  │     范围: [{}, {}]", range[0], range[1]);
+        }
+        println!("  │     影响: {}", info.effect);
+        println!("  │");
+    }
+    println!("  └─ 不可控因素:");
+    for (param, desc) in &result.factors.uncontrollable {
+        println!("      {}: {}", param, desc);
+    }
+    println!();
+
+    println!("【情景测算示例】");
+    for (i, scenario) in result.scenarios.iter().enumerate() {
+        println!("  {}. {}", i + 1, scenario.scenario_name);
+        println!("     输入参数:");
+        for (param, value) in &scenario.inputs {
+            println!("       {} = {}", param, value);
+        }
+        println!("     预期效果: {}", scenario.expected_effect);
+        println!();
+    }
+
+    println!("───────────────────────────────────────────────");
+    println!();
+}
+
 fn read_input() -> std::io::Result<String> {
     let mut input = String::new();
     std::io::stdin().read_line(&mut input)?;
@@ -262,7 +321,7 @@ use std::time::Duration;
 
 const API_URL: &str = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
 const MODEL: &str = "glm-4.7";
-const TIMEOUT_SECS: u64 = 30;
+const TIMEOUT_SECS: u64 = 300;
 
 #[derive(Debug, Serialize)]
 struct ChatRequest {
@@ -306,6 +365,42 @@ struct LLMParsedParams {
     average_wage_index: Option<f64>,
     personal_account_balance: Option<f64>,
     delay_months: Option<u32>,
+}
+
+// ============== 政策建模数据结构 ==============
+
+#[derive(Debug, Deserialize, Serialize)]
+struct PolicyModelingResult {
+    policy_name: String,
+    pension_model: PensionModel,
+    factors: Factors,
+    scenarios: Vec<Scenario>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct PensionModel {
+    basic_pension_formula: String,
+    personal_account_pension_formula: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Factors {
+    controllable: std::collections::HashMap<String, FactorInfo>,
+    uncontrollable: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct FactorInfo {
+    description: String,
+    range: Option<Vec<f64>>,
+    effect: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct Scenario {
+    scenario_name: String,
+    inputs: std::collections::HashMap<String, serde_json::Value>,
+    expected_effect: String,
 }
 
 struct LLMClient {
@@ -384,6 +479,66 @@ impl LLMClient {
 
         serde_json::from_str(&json_str).map_err(|e| format!("Failed to parse JSON: {}", e))
     }
+
+    /// 政策建模分析
+    async fn policy_modeling(&self) -> Result<PolicyModelingResult, String> {
+        let request = ChatRequest {
+            model: MODEL.to_string(),
+            messages: vec![
+                ChatMessage {
+                    role: "system".to_string(),
+                    content: POLICY_MODELING_PROMPT.to_string(),
+                },
+                ChatMessage {
+                    role: "user".to_string(),
+                    content: POLICY_MODELING_TASK.to_string(),
+                },
+            ],
+            temperature: 0.3,
+            top_p: 0.9,
+            stream: false,
+        };
+
+        info!("policy modeling request: {:?}", request);
+
+        let response = self
+            .client
+            .post(API_URL)
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .json(&request)
+            .send()
+            .await
+            .map_err(|e| {
+                error!("{}", e);
+                format!("API request failed: {}", e)
+            })?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let error_text = response.text().await.unwrap_or_default();
+            return Err(format!("Status {}: {}", status, error_text));
+        }
+
+        let response_text = response
+            .text()
+            .await
+            .map_err(|_e| "Failed to read response".to_string())?;
+        info!("policy modeling answer: {}", response_text);
+
+        let chat_response: ChatResponse = serde_json::from_str(&response_text)
+            .map_err(|_e| "Failed to parse response".to_string())?;
+
+        let content = chat_response
+            .choices
+            .first()
+            .map(|c| c.message.content.clone())
+            .ok_or_else(|| "No response content".to_string())?;
+
+        // 提取 JSON：去除 markdown 代码块标记
+        let json_str = extract_json_from_markdown(&content);
+
+        serde_json::from_str(&json_str).map_err(|e| format!("Failed to parse JSON: {}", e))
+    }
 }
 
 /// 从 markdown 代码块中提取纯 JSON
@@ -437,6 +592,72 @@ const PROMPT_SYSTEM: &str = r#"
 - 用户说"跳过"、"不清楚" -> skip = true
 "#;
 
+// ============== 政策建模提示词 ==============
+
+const POLICY_MODELING_PROMPT: &str = r#"
+你是一名中国社会保障与精算政策建模专家。
+
+你的任务是基于养老金政策文本，完成"政策 → 模型 → 参数空间 → 示例测算"的建模工作。
+必须返回有效的 JSON 格式，不要添加任何解释性文字。
+"#;
+
+const POLICY_MODELING_TASK: &str = r#"
+【任务目标】
+请基于以下养老金政策文本，完成政策建模分析。
+
+【政策文本】
+《国务院关于建立统一的企业职工基本养老保险制度的决定》（国发〔1997〕26号）规定：
+实施后参加工作、缴费年限累计满15年的人员，退休后按月发给基本养老金。
+基本养老金由基础养老金和个人账户养老金组成。
+退休时的基础养老金月标准以当地上年度在岗职工月平均工资和本人指数化月平均缴费工资的平均值为基数，
+缴费每满1年发给1%。
+个人账户养老金月标准为个人账户储存额除以计发月数，
+计发月数根据退休时城镇人口平均预期寿命、本人退休年龄、利息等因素确定。
+
+【你的任务】
+1. 抽取所有"影响退休后基本养老金金额"的因素
+2. 区分哪些因素是"个人行为可控因素"，哪些是"政策或环境因素"
+3. 构建参数化养老金模型
+4. 明确每个可控参数的含义、合法范围、对养老金的影响方向
+5. 给出至少 2 个示例情景，展示不同个人决策组合下的养老金差异
+
+【强制约束】
+- 不允许引入政策文本中不存在的新制度或新参数
+- 不允许修改 1% / 年、计发月数逻辑等法定规则
+- 模型必须可用于程序计算
+- 示例必须使用符号或假定数值
+
+【输出格式（必须严格遵守 JSON）】
+{
+  "policy_name": "政策名称",
+  "pension_model": {
+    "basic_pension_formula": "基础养老金公式",
+    "personal_account_pension_formula": "个人账户养老金公式"
+  },
+  "factors": {
+    "controllable": {
+      "参数名": {
+        "description": "含义说明",
+        "range": [最小值, 最大值],
+        "effect": "增加/减少/非线性"
+      }
+    },
+    "uncontrollable": {
+      "参数名": "含义说明"
+    }
+  },
+  "scenarios": [
+    {
+      "scenario_name": "情景名称",
+      "inputs": {
+        "参数名": "示例值"
+      },
+      "expected_effect": "对养老金水平的定性影响说明"
+    }
+  ]
+}
+"#;
+
 fn build_parse_prompt(user_input: &str, current_state: ConversationState, context: &str) -> String {
     let instruction = match current_state {
         ConversationState::AskingContributionYears => {
@@ -484,6 +705,24 @@ pub async fn main_with_error() -> Result<(), anyhow::Error> {
     let mut session = ConversationSession::default();
 
     print_welcome();
+
+    // 运行政策建模分析
+    print!("正在生成政策建模分析...");
+    std::io::stdout().flush().unwrap_or_default();
+
+    match llm_client.policy_modeling().await {
+        Ok(model_result) => {
+            print!("\r\x1b[2K");
+            std::io::stdout().flush().unwrap_or_default();
+            print_policy_modeling(&model_result);
+        }
+        Err(e) => {
+            print!("\r\x1b[2K");
+            std::io::stdout().flush().unwrap_or_default();
+            println!("⚠️  政策建模分析失败: {}", e);
+            println!("将继续进行养老金计算...\n");
+        }
+    }
 
     session.state = ConversationState::AskingContributionYears;
 
